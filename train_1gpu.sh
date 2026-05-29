@@ -1,0 +1,81 @@
+#!/bin/bash
+set +e
+cd /root/SkillZero
+source /etc/network_turbo
+ulimit -n 65536 2>/dev/null || true
+export RAY_DISABLE_DOCKER_CPU_WARNING=1
+
+# CRITICAL: Set ALFWORLD_DATA env var for game data
+export ALFWORLD_DATA=/root/.cache/alfworld
+
+# Also set HF mirror for model download
+export HF_ENDPOINT=https://hf-mirror.com
+
+PY=/root/miniconda3/envs/skillzero/bin/python3
+
+echo "=== $(date) Starting 1-GPU PPO Training ==="
+echo "ALFWORLD_DATA=$ALFWORLD_DATA"
+echo "HF_ENDPOINT=$HF_ENDPOINT"
+
+export HIGHLIGHT_CONFIGS='[Observation]:0,0,255;[Action]:255,0,0'
+
+# Verify training data
+if [ ! -f "$HOME/data/verl-agent/text/train.parquet" ]; then
+    echo "ERROR: Training data not found!"
+    exit 1
+fi
+
+# Verify ALFWorld games
+ls $ALFWORLD_DATA/json_2.1.1/train/ | head -3
+
+echo "=== $(date) Launching PPO trainer ==="
+
+$PY -m verl.trainer.main_ppo \
+    algorithm.adv_estimator=grpo \
+    data.train_files=$HOME/data/verl-agent/text/train.parquet \
+    data.val_files=$HOME/data/verl-agent/text/test.parquet \
+    data.train_batch_size=16 \
+    data.val_batch_size=16 \
+    data.max_prompt_length=5120 \
+    data.max_response_length=512 \
+    data.filter_overlong_prompts=False \
+    data.truncation='right' \
+    data.return_raw_chat=True \
+    actor_rollout_ref.model.path=Qwen/Qwen2.5-3B-Instruct \
+    actor_rollout_ref.actor.optim.lr=1e-6 \
+    actor_rollout_ref.model.use_remove_padding=True \
+    actor_rollout_ref.actor.ppo_mini_batch_size=64 \
+    actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=2 \
+    actor_rollout_ref.actor.use_kl_loss=False \
+    actor_rollout_ref.model.enable_gradient_checkpointing=True \
+    actor_rollout_ref.actor.fsdp_config.param_offload=True \
+    actor_rollout_ref.actor.fsdp_config.optimizer_offload=True \
+    actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=16 \
+    actor_rollout_ref.rollout.tensor_model_parallel_size=1 \
+    actor_rollout_ref.rollout.name=vllm \
+    actor_rollout_ref.rollout.gpu_memory_utilization=0.35 \
+    actor_rollout_ref.rollout.enable_chunked_prefill=False \
+    actor_rollout_ref.rollout.enforce_eager=True \
+    actor_rollout_ref.rollout.free_cache_engine=True \
+    actor_rollout_ref.rollout.val_kwargs.temperature=0.4 \
+    actor_rollout_ref.rollout.val_kwargs.do_sample=True \
+    actor_rollout_ref.actor.use_invalid_action_penalty=True \
+    actor_rollout_ref.actor.invalid_action_penalty_coef=0.1 \
+    algorithm.use_kl_in_reward=False \
+    env.env_name=alfworld/AlfredTWEnv \
+    env.seed=0 \
+    env.max_steps=50 \
+    env.history_length=50 \
+    env.rollout.n=8 \
+    env.resources_per_worker.num_cpus=1.0 \
+    ocr.use_ocr=False \
+    trainer.total_epochs=30 \
+    trainer.critic_warmup=0 \
+    trainer.logger='[console,wandb]' \
+    trainer.project_name='SkillZero_alfworld' \
+    trainer.experiment_name='text_1gpu_3b_grpo' \
+    trainer.n_gpus_per_node=1 \
+    trainer.save_freq=-1 \
+    trainer.test_freq=5
+
+echo "=== $(date) Training complete ==="
